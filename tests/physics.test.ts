@@ -11,7 +11,7 @@ const seeded = (seed: number): Rng => () => {
 };
 
 describe("物理シミュレーション", () => {
-  it("落ち着いたポケットが当選番号になり、段階が順番に並ぶ", async () => {
+  it("落ち着いたポケットが当選番号になる", async () => {
     const R = await loadRapier();
     const recs = [1, 2, 3, 4, 5, 6].map((seed) => simulate(R, { rng: seeded(seed) })).filter((r) => r !== null);
     expect(recs.length).toBeGreaterThanOrEqual(4);
@@ -24,11 +24,6 @@ describe("物理シミュレーション", () => {
       expect(pocketAt((-rot * 180) / Math.PI, (Math.atan2(x, -z) * 180) / Math.PI)).toBe(rec.number);
       expect(y).toBeLessThan(13); // 仕切りの上に乗っていない
       expect(rec.seconds).toBeCloseTo(n / FPS, 5);
-      const p = rec.phases;
-      expect(p.slow).toBeLessThanOrEqual(p.drop);
-      expect(p.drop).toBeLessThanOrEqual(p.bounce);
-      expect(p.bounce).toBeLessThanOrEqual(p.landed);
-      expect(p.landed).toBeLessThanOrEqual(rec.seconds);
     }
   });
 
@@ -40,7 +35,7 @@ describe("物理シミュレーション", () => {
     expect(a?.frames.length).toBe(b?.frames.length);
   });
 
-  it("外周を保ったまま 8 秒以上走り、そのあと内側へ落ちる", async () => {
+  it("外周を保ったまま走り、そのあと内側へ落ちる", async () => {
     const R = await loadRapier();
     const rec = [11, 12, 13, 14].map((s) => simulate(R, { rng: seeded(s) })).find((r) => r !== null)!;
     const radius = (sec: number) => {
@@ -49,6 +44,6 @@ describe("物理シミュレーション", () => {
     };
     expect(radius(3)).toBeGreaterThan(180);
     expect(radius(rec.seconds)).toBeLessThan(177);
-    expect(rec.phases.drop).toBeGreaterThan(8);
+    expect(radius(8)).toBeGreaterThan(180);
   });
 });

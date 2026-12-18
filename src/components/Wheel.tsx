@@ -12,15 +12,9 @@ import { POCKET_ANGLE } from "@/lib/roulette/wheelAngle";
 /** 物理シミュレーションの結果（当選番号と、再生用の軌跡） */
 export type SpinPlan = Recording;
 export type WheelHandle = { prepare: () => Promise<SpinPlan>; play: (plan: SpinPlan) => Promise<void> };
-/** 演出の段階。Game 側でメッセージ表示に使う */
-export type SpinPhase = "orbit" | "slow" | "drop" | "bounce" | "landed";
 
 const FILL = { red: "#b3121b", black: "#141414", green: "#0f8a45" };
 const rad = (deg: number) => (deg * Math.PI) / 180;
-
-/** 経過時間（秒）から演出の段階を決める。切り替わりの時刻はシミュレーション結果から求めている */
-const phaseAt = (sec: number, p: Recording["phases"]): SpinPhase =>
-  sec < p.slow ? "orbit" : sec < p.drop ? "slow" : sec < p.bounce ? "drop" : sec < p.landed ? "bounce" : "landed";
 
 /** 角度は 0 が真上、時計回り。three の XZ 平面（真上 = -Z）に置く */
 const place = (obj: THREE.Object3D, r: number, deg: number, y: number) =>
@@ -87,7 +81,7 @@ function makeTopTexture() {
 
 type View = { rotor: number; ball: [number, number, number]; showBall: boolean };
 
-export default function Wheel({ ref, onPhase }: { ref: Ref<WheelHandle>; onPhase?: (phase: SpinPhase) => void }) {
+export default function Wheel({ ref }: { ref: Ref<WheelHandle> }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const draw = useRef<((view: View) => void) | null>(null);
   /** 画面に出している状態（次の回の開始角と、リサイズ時の再描画に使う） */
@@ -248,7 +242,6 @@ export default function Wheel({ ref, onPhase }: { ref: Ref<WheelHandle>; onPhase
       const start = performance.now();
       const frames = plan.frames;
       const last = frames.length / FRAME_STRIDE - 1;
-      let lastPhase: SpinPhase | null = null;
 
       return new Promise<void>((resolve) => {
         const step = (now: number) => {
@@ -261,11 +254,6 @@ export default function Wheel({ ref, onPhase }: { ref: Ref<WheelHandle>; onPhase
           const at = (n: number) => frames[i * FRAME_STRIDE + n] * (1 - k) + frames[j * FRAME_STRIDE + n] * k;
           view.current = { rotor: at(0), ball: [at(1), at(2), at(3)], showBall: true };
           draw.current?.(view.current);
-          const phase = phaseAt(sec, plan.phases);
-          if (phase !== lastPhase) {
-            lastPhase = phase;
-            onPhase?.(phase);
-          }
           if (t < 1) frame.current = requestAnimationFrame(step);
           else resolve();
         };

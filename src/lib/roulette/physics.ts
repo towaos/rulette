@@ -44,8 +44,6 @@ export type Recording = {
   /** FPS ごとの [ホイール角(rad, 反時計回りが正), x, y, z] */
   frames: Float32Array;
   seconds: number;
-  /** 各段階が始まる時刻（秒） */
-  phases: { slow: number; drop: number; bounce: number; landed: number };
 };
 
 type Rapier = typeof RAPIER;
@@ -208,17 +206,7 @@ export function simulate(R: Rapier, { rng = cryptoRng, rotorStart = 0 }: SimOpti
   const ballDeg = (Math.atan2(out[last + 1], -out[last + 3]) * 180) / Math.PI;
   const seconds = (n - 1) / FPS;
 
-  // 段階の切り替わり: ボールの半径の変化で決める
-  const radiusAt = (i: number) => Math.hypot(out[i * STRIDE + 1], out[i * STRIDE + 3]);
-  const firstBelow = (r: number, from: number) => {
-    for (let i = Math.floor(from * FPS); i < n; i++) if (radiusAt(i) < r) return i / FPS;
-    return seconds;
-  };
-  const slow = Math.min(5, seconds);
-  const drop = Math.max(slow, firstBelow(181, slow));
-  const bounce = Math.max(drop, firstBelow(ROTOR_R - 4, drop));
-  const landed = Math.max(bounce, seconds - 1);
-  return { number: pocketAt(rotorDeg, ballDeg), frames: out, seconds, phases: { slow, drop, bounce, landed } };
+  return { number: pocketAt(rotorDeg, ballDeg), frames: out, seconds };
 }
 
 /** 落ち着くまで、条件を変えて繰り返す。極端に長引いたものは捨てる */
