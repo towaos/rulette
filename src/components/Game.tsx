@@ -8,11 +8,10 @@ import Notice from "./Notice";
 import PurchaseModal from "./PurchaseModal";
 import Table from "./Table";
 import { usePurchaseReturn } from "./usePurchaseReturn";
-import Wheel, { type SpinPhase, type WheelHandle } from "./Wheel";
+import Wheel, { type SpinPhase, type SpinPlan, type WheelHandle } from "./Wheel";
 import type { BetId } from "@/lib/roulette/bets";
 import { COLOR_NAME, colorOf, type Denomination } from "@/lib/roulette/constants";
 import { totalReturn, totalStake, type Bets } from "@/lib/roulette/payout";
-import { drawNumber } from "@/lib/roulette/random";
 import { canRebet, clearBets, EMPTY_TABLE, placeChip, rebet, undo } from "@/lib/roulette/table";
 import { settleSpin, type SaveData } from "@/lib/storage";
 import { updateSave, useSave } from "@/lib/store";
@@ -25,7 +24,6 @@ const PHASE_TEXT: Record<SpinPhase, string> = {
   landed: "…止まる…？",
 };
 const BADGE = { red: "bg-[#b3121b]", black: "bg-[#141414]", green: "bg-[#0f8a45]" } as const;
-const REVEAL_DELAY_MS = 300;
 
 type Result = { number: number; bets: Bets; stake: number; payout: number };
 
@@ -71,29 +69,29 @@ export default function Game() {
     if (busy.current || stake === 0) return;
     busy.current = true;
     const bets = table.bets;
-    const number = drawNumber();
     setFrozen(save);
     setResult(null);
     setMessage("");
+    setPhase("orbit");
+    let step = "計算";
     try {
+      // 当選番号は物理シミュレーションの結果で決まる。画面に出す前に最後まで計算しておく
+      const plan: SpinPlan = await wheel.current!.prepare();
+      const number = plan.number;
       // 結果はアニメーションの前に保存する（再読み込みで引き直せないように）
+      step = "保存";
       const settled = await updateSave((data) => settleSpin(data, bets, number));
       if (!settled) {
         setMessage("チップが足りません");
         return;
       }
       if (window.innerWidth < 1280) wheelBox.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setPhase("orbit");
-      await wheel.current?.spin(number);
-      // ボールが止まってから少し間を置いて結果を発表する
-      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        await new Promise((r) => setTimeout(r, REVEAL_DELAY_MS));
-      }
+      await wheel.current!.play(plan);
       setResult({ number, bets, stake: totalStake(bets), payout: totalReturn(bets, number) });
       setTable(EMPTY_TABLE);
       setDismissed(false);
     } catch {
-      setMessage("保存できませんでした。ブラウザの設定を確認してください");
+      setMessage(step === "計算" ? "ホイールの計算に失敗しました。もう一度お試しください" : "保存できませんでした。ブラウザの設定を確認してください");
     } finally {
       setFrozen(null);
       busy.current = false;

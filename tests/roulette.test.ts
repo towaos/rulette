@@ -5,7 +5,6 @@ import { chipPoint } from "../src/lib/roulette/layout";
 import { isWinner, returnFor, totalReturn } from "../src/lib/roulette/payout";
 import { drawNumber, REJECT_FROM } from "../src/lib/roulette/random";
 import { canRebet, clearBets, EMPTY_TABLE, placeChip, rebet, undo } from "../src/lib/roulette/table";
-import { planSpin, pocketAt } from "../src/lib/roulette/wheelAngle";
 
 const numbers = Array.from({ length: 37 }, (_, i) => i);
 
@@ -124,18 +123,5 @@ describe("ベット操作", () => {
     expect(rebet(two, last, 100).bets).toEqual(last);
     expect(rebet(two, last, 49)).toBe(two);
     expect(canRebet({}, 100)).toBe(false);
-  });
-});
-
-describe("停止角度", () => {
-  it("全番号で、止まったポケットが当選番号と一致する", () => {
-    for (const n of numbers) {
-      for (const [rotor, ball, offset] of [[0, 0, 0], [1234.5, -987.6, 0.73], [50000, -80000, 0.999]]) {
-        const plan = planSpin(n, rotor, ball, offset);
-        expect(pocketAt(plan.rotorEnd, plan.ballEnd)).toBe(n);
-        expect(plan.rotorEnd).toBeGreaterThan(rotor);
-        expect(plan.ballEnd).toBeLessThan(ball);
-      }
-    }
   });
 });
