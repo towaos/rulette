@@ -8,7 +8,7 @@ import Notice from "./Notice";
 import PurchaseModal from "./PurchaseModal";
 import Table from "./Table";
 import { usePurchaseReturn } from "./usePurchaseReturn";
-import Wheel, { type WheelHandle } from "./Wheel";
+import Wheel, { type SpinPhase, type WheelHandle } from "./Wheel";
 import type { BetId } from "@/lib/roulette/bets";
 import { COLOR_NAME, colorOf, type Denomination } from "@/lib/roulette/constants";
 import { totalReturn, totalStake, type Bets } from "@/lib/roulette/payout";
@@ -16,6 +16,16 @@ import { drawNumber } from "@/lib/roulette/random";
 import { canRebet, clearBets, EMPTY_TABLE, placeChip, rebet, undo } from "@/lib/roulette/table";
 import { settleSpin, type SaveData } from "@/lib/storage";
 import { updateSave, useSave } from "@/lib/store";
+
+const PHASE_TEXT: Record<SpinPhase, string> = {
+  orbit: "ボールが勢いよく回っています…",
+  slow: "ボールが減速しています…",
+  drop: "ボールが内側へ落ちていきます…！",
+  bounce: "ポケットの間を跳ねています…！！",
+  landed: "…止まる…？",
+};
+const BADGE = { red: "bg-[#b3121b]", black: "bg-[#141414]", green: "bg-[#0f8a45]" } as const;
+const REVEAL_DELAY_MS = 300;
 
 type Result = { number: number; bets: Bets; stake: number; payout: number };
 
@@ -27,6 +37,7 @@ export default function Game() {
   const [result, setResult] = useState<Result | null>(null);
   /** スピン中は開始前の値を表示し、結果を先に見せない */
   const [frozen, setFrozen] = useState<SaveData | null>(null);
+  const [phase, setPhase] = useState<SpinPhase>("orbit");
   const [buyOpen, setBuyOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const wheel = useRef<WheelHandle>(null);
@@ -72,7 +83,12 @@ export default function Game() {
         return;
       }
       if (window.innerWidth < 1280) wheelBox.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setPhase("orbit");
       await wheel.current?.spin(number);
+      // ボールが止まってから少し間を置いて結果を発表する
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        await new Promise((r) => setTimeout(r, REVEAL_DELAY_MS));
+      }
       setResult({ number, bets, stake: totalStake(bets), payout: totalReturn(bets, number) });
       setTable(EMPTY_TABLE);
       setDismissed(false);
@@ -111,14 +127,19 @@ export default function Game() {
 
       <main className="grid grid-cols-1 gap-4 xl:grid-cols-[400px_minmax(0,1fr)] xl:items-start">
         <div className="min-w-0 space-y-3">
-          <div ref={wheelBox} className="scroll-mt-2"><Wheel ref={wheel} /></div>
+          <div ref={wheelBox} className="scroll-mt-2"><Wheel ref={wheel} onPhase={setPhase} /></div>
           <div className="min-h-24 rounded-lg bg-black/30 p-3 text-center" aria-live="polite">
             {spinning ? (
-              <p className="pt-6 text-lg">スピン中…</p>
+              <p className={`pt-6 text-lg ${phase === "drop" || phase === "bounce" ? "animate-pulse font-bold text-yellow-300" : ""}`}>{PHASE_TEXT[phase]}</p>
             ) : result ? (
               <>
-                <p className="text-2xl font-bold">当選番号 {result.number}（{COLOR_NAME[colorOf(result.number)]}）</p>
-                <p className="text-lg text-yellow-200">獲得チップ {result.payout.toLocaleString()}</p>
+                <p className="text-2xl font-bold">
+                  <span className={`mr-2 inline-block min-w-12 rounded-full px-3 py-1 text-white ring-2 ring-yellow-300 ${BADGE[colorOf(result.number)]}`}>{result.number}</span>
+                  {COLOR_NAME[colorOf(result.number)]}
+                </p>
+                <p className={`text-lg font-bold ${net > 0 ? "text-yellow-300" : "text-white/80"}`}>
+                  {net > 0 ? "🎉 当たり！ " : "ハズレ… "}獲得チップ {result.payout.toLocaleString()}
+                </p>
                 <p className="text-sm">収支 {net > 0 ? "+" : ""}{net.toLocaleString()}</p>
               </>
             ) : (

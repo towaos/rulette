@@ -1,60 +1,238 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import * as THREE from "three";
 import { colorOf, WHEEL_ORDER } from "@/lib/roulette/constants";
+import { orbitAt, POCKET_R, POCKET_Y, SPIN_MS, TRACK_R, TRACK_Y } from "@/lib/roulette/orbit";
 import { planSpin, POCKET_ANGLE } from "@/lib/roulette/wheelAngle";
 
 export type WheelHandle = { spin: (result: number) => Promise<void> };
+/** 演出の段階。Game 側でメッセージ表示に使う */
+export type SpinPhase = "orbit" | "slow" | "drop" | "bounce" | "landed";
 
 const FILL = { red: "#b3121b", black: "#141414", green: "#0f8a45" };
-const TRACK_R = 184;
-const POCKET_R = 139;
+const ROTOR_R = 176;
+const rad = (deg: number) => (deg * Math.PI) / 180;
 
-/** 角度は 0 が真上、時計回り */
-const polar = (r: number, deg: number) => {
-  const rad = (deg * Math.PI) / 180;
-  return [+(r * Math.sin(rad)).toFixed(3), +(-r * Math.cos(rad)).toFixed(3)];
-};
+/** 0〜5秒 / 5〜15秒 / 15〜21秒 / 21〜24秒 / 24〜25秒（全体 25 秒） */
+const phaseAt = (t: number): SpinPhase =>
+  t < 5 / 25 ? "orbit" : t < 15 / 25 ? "slow" : t < 21 / 25 ? "drop" : t < 24 / 25 ? "bounce" : "landed";
 
-const sector = (inner: number, outer: number, from: number, to: number) =>
-  `M${polar(outer, from)} A${outer} ${outer} 0 0 1 ${polar(outer, to)} L${polar(inner, to)} A${inner} ${inner} 0 0 0 ${polar(inner, from)}Z`;
+/** 角度は 0 が真上、時計回り。three の XZ 平面（真上 = -Z）に置く */
+const place = (obj: THREE.Object3D, r: number, deg: number, y: number) =>
+  obj.position.set(r * Math.sin(rad(deg)), y, -r * Math.cos(rad(deg)));
 
-const easeOut = (t: number) => 1 - (1 - t) ** 3;
+/** ホイール上面（ポケットの色と番号）を1枚のテクスチャに描く */
+function makeTopTexture() {
+  const size = 1024;
+  const s = size / 2 / ROTOR_R;
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const g = c.getContext("2d")!;
+  g.translate(size / 2, size / 2);
+  const arc = (r: number, from: number, to: number) => g.arc(0, 0, r * s, rad(from - 90), rad(to - 90));
+  const sector = (inner: number, outer: number, from: number, to: number) => {
+    g.beginPath();
+    arc(outer, from, to);
+    g.arc(0, 0, inner * s, rad(to - 90), rad(from - 90), true);
+    g.closePath();
+  };
+  g.fillStyle = "#5c3517";
+  g.fillRect(-size / 2, -size / 2, size, size);
+  WHEEL_ORDER.forEach((n, i) => {
+    const from = i * POCKET_ANGLE - POCKET_ANGLE / 2;
+    const to = from + POCKET_ANGLE;
+    g.fillStyle = FILL[colorOf(n)];
+    g.strokeStyle = "#d9c27a";
+    g.lineWidth = 1.5 * s * 0.6;
+    sector(150, 176, from, to);
+    g.fill();
+    g.stroke();
+    g.globalAlpha = 0.75;
+    sector(128, 150, from, to);
+    g.fill();
+    g.globalAlpha = 1;
+    g.stroke();
+    g.save();
+    g.rotate(rad(i * POCKET_ANGLE));
+    g.fillStyle = "#fff";
+    g.font = `700 ${13 * s}px sans-serif`;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(String(n), 0, -163 * s);
+    g.restore();
+  });
+  g.fillStyle = "#5c3517";
+  g.strokeStyle = "#c9a227";
+  g.lineWidth = 3 * s;
+  g.beginPath();
+  g.arc(0, 0, 128 * s, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  g.fillStyle = "#6f421e";
+  g.lineWidth = 1.5 * s;
+  g.beginPath();
+  g.arc(0, 0, 80 * s, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
 
-export default function Wheel({ ref }: { ref: Ref<WheelHandle> }) {
-  const rotorRef = useRef<SVGGElement>(null);
-  const ballRef = useRef<SVGCircleElement>(null);
+export default function Wheel({ ref, onPhase }: { ref: Ref<WheelHandle>; onPhase?: (phase: SpinPhase) => void }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const three = useRef<{ render: (rotor: number, ball: number, radius: number, height: number) => void; showBall: () => void } | null>(null);
   const angles = useRef({ rotor: 0, ball: 0 });
   const frame = useRef(0);
+  const lastPhase = useRef<SpinPhase | null>(null);
 
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  useEffect(() => {
+    const host = hostRef.current!;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    host.appendChild(renderer.domElement);
+    renderer.domElement.style.cssText = "display:block;width:100%;height:100%";
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(40, 1, 10, 2000);
+    camera.position.set(0, 470, 400);
+    camera.lookAt(0, 0, 10);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.4));
+    const sun = new THREE.DirectionalLight(0xfff1d0, 2.2);
+    sun.position.set(-150, 400, 200);
+    scene.add(sun);
+    const gold = new THREE.PointLight(0xffd36a, 3e4, 700);
+    gold.position.set(0, 120, 0);
+    scene.add(gold);
+
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xd9b94e, metalness: 0.8, roughness: 0.3 });
+
+    // 固定の外枠（ボールの走るすり鉢状のトラック）
+    const bowl = new THREE.Mesh(
+      new THREE.LatheGeometry(
+        [[200, -4], [200, 20], [195, 22], [176, 6], [176, -4]].map(([x, y]) => new THREE.Vector2(x, y)),
+        96,
+      ),
+      new THREE.MeshStandardMaterial({ color: 0x2a1708, roughness: 0.4, side: THREE.DoubleSide }),
+    );
+    scene.add(bowl);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(197, 2.5, 12, 96), goldMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 21;
+    scene.add(rim);
+    const outer = new THREE.Mesh(new THREE.CylinderGeometry(204, 204, 20, 96, 1, true), new THREE.MeshStandardMaterial({ color: 0x4a2a12, roughness: 0.55, side: THREE.DoubleSide }));
+    outer.position.y = 6;
+    scene.add(outer);
+
+    // 回転するホイール
+    const rotor = new THREE.Group();
+    scene.add(rotor);
+    const top = new THREE.Mesh(
+      new THREE.CircleGeometry(ROTOR_R, 96),
+      new THREE.MeshStandardMaterial({ map: makeTopTexture(), roughness: 0.45 }),
+    );
+    top.rotation.x = -Math.PI / 2;
+    top.position.y = 4;
+    rotor.add(top);
+    const dividerGeo = new THREE.BoxGeometry(1.2, 6, 48);
+    WHEEL_ORDER.forEach((_, i) => {
+      const deg = (i - 0.5) * POCKET_ANGLE;
+      const d = new THREE.Mesh(dividerGeo, goldMat);
+      place(d, 152, deg, 7);
+      d.rotation.y = -rad(deg);
+      rotor.add(d);
+    });
+    const hub = new THREE.Mesh(new THREE.ConeGeometry(30, 34, 32), goldMat);
+    hub.position.y = 21;
+    rotor.add(hub);
+    for (const a of [0, 90, 180, 270]) {
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 62, 12), goldMat);
+      const holder = new THREE.Group();
+      holder.rotation.y = -rad(a);
+      arm.position.set(0, 36, -31);
+      arm.rotation.set(Math.PI / 2, 0, 0);
+      holder.add(arm);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(7, 16, 16), goldMat);
+      knob.position.set(0, 36, -62);
+      holder.add(knob);
+      rotor.add(holder);
+    }
+    const spire = new THREE.Mesh(new THREE.SphereGeometry(10, 20, 20), goldMat);
+    spire.position.y = 40;
+    rotor.add(spire);
+
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(7, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.15, metalness: 0.1 }),
+    );
+    ball.visible = false;
+    scene.add(ball);
+
+    const render = (rot: number, b: number, radius: number, height: number) => {
+      rotor.rotation.y = -rad(rot);
+      place(ball, radius, b, height);
+      renderer.render(scene, camera);
+    };
+    three.current = {
+      render,
+      showBall: () => {
+        ball.visible = true;
+      },
+    };
+
+    const resize = () => {
+      const w = host.clientWidth;
+      renderer.setSize(w, w, false);
+      render(angles.current.rotor, angles.current.ball, ball.visible ? POCKET_R : TRACK_R, ball.visible ? POCKET_Y : TRACK_Y);
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(host);
+    resize();
+
+    return () => {
+      cancelAnimationFrame(frame.current);
+      ro.disconnect();
+      three.current = null;
+      scene.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const m = o.material as THREE.MeshStandardMaterial;
+          m.map?.dispose();
+          m.dispose();
+        }
+      });
+      renderer.dispose();
+      renderer.domElement.remove();
+    };
+  }, []);
 
   useImperativeHandle(ref, () => ({
     spin(result) {
       const from = { ...angles.current };
-      const { rotorEnd, ballEnd } = planSpin(result, from.rotor, from.ball, Math.random());
-      const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1000 : 6000;
+      const end = planSpin(result, from.rotor, from.ball, Math.random());
+      const plan = { rotorStart: from.rotor, ballStart: from.ball, ...end, result };
+      const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1000 : SPIN_MS;
       const start = performance.now();
-      ballRef.current?.setAttribute("visibility", "visible");
+      lastPhase.current = null;
+      three.current?.showBall();
 
       return new Promise<void>((resolve) => {
         const step = (now: number) => {
           const t = Math.min(1, Math.max(0, (now - start) / duration));
-          const rotor = from.rotor + (rotorEnd - from.rotor) * easeOut(t);
-          const ball = from.ball + (ballEnd - from.ball) * easeOut(t);
-          // 後半でボールが外周からポケットへ落ち、小さく跳ねる
-          const drop = Math.min(1, Math.max(0, (t - 0.6) / 0.35));
-          const bounce = Math.abs(Math.sin(drop * Math.PI * 3)) * (1 - drop) * 12;
-          const [x, y] = polar(TRACK_R - (TRACK_R - POCKET_R) * drop ** 2 + bounce, ball);
-          // 終盤はボールがホイールと一緒に動く
-          const settle = Math.min(1, Math.max(0, (t - 0.95) / 0.05));
-          rotorRef.current?.setAttribute("transform", `rotate(${rotor})`);
-          ballRef.current?.setAttribute("cx", String(x));
-          ballRef.current?.setAttribute("cy", String(y));
-          if (settle < 1) frame.current = requestAnimationFrame(step);
+          const s = orbitAt(t, plan);
+          three.current?.render(s.rotor, s.ball, s.radius, s.height);
+          const phase = phaseAt(t);
+          if (phase !== lastPhase.current) {
+            lastPhase.current = phase;
+            onPhase?.(phase);
+          }
+          if (t < 1) frame.current = requestAnimationFrame(step);
           else {
-            angles.current = { rotor: rotorEnd % 360, ball: ballEnd % 360 };
-            rotorRef.current?.setAttribute("transform", `rotate(${angles.current.rotor})`);
+            angles.current = { rotor: plan.rotorEnd % 360, ball: plan.ballEnd % 360 };
+            three.current?.render(angles.current.rotor, angles.current.ball, POCKET_R, POCKET_Y);
             resolve();
           }
         };
@@ -63,37 +241,5 @@ export default function Wheel({ ref }: { ref: Ref<WheelHandle> }) {
     },
   }));
 
-  return (
-    <svg viewBox="-200 -200 400 400" className="mx-auto block w-full max-w-[380px]" role="img" aria-label="ルーレットホイール">
-      <circle r="199" fill="#4a2a12" stroke="#c9a227" strokeWidth="2" />
-      <circle r="192" fill="#2a1708" />
-      <circle r="177" fill="none" stroke="#c9a227" strokeWidth="2" />
-      <g ref={rotorRef}>
-        {WHEEL_ORDER.map((n, i) => {
-          const center = i * POCKET_ANGLE;
-          const from = center - POCKET_ANGLE / 2;
-          const to = center + POCKET_ANGLE / 2;
-          return (
-            <g key={n}>
-              <path d={sector(150, 176, from, to)} fill={FILL[colorOf(n)]} stroke="#d9c27a" strokeWidth="0.8" />
-              <path d={sector(128, 150, from, to)} fill={FILL[colorOf(n)]} stroke="#d9c27a" strokeWidth="1.5" opacity="0.75" />
-              <text transform={`rotate(${center}) translate(0 -163)`} dy="0.35em" textAnchor="middle" fontSize="13" fontWeight="700" fill="#fff">
-                {n}
-              </text>
-            </g>
-          );
-        })}
-        <circle r="128" fill="#5c3517" stroke="#c9a227" strokeWidth="3" />
-        <circle r="80" fill="#6f421e" stroke="#c9a227" strokeWidth="1.5" />
-        {[0, 90, 180, 270].map((a) => (
-          <g key={a} transform={`rotate(${a})`}>
-            <rect x="-3" y="-58" width="6" height="58" rx="3" fill="#d9b94e" />
-            <circle cy="-60" r="7" fill="#f1d67a" />
-          </g>
-        ))}
-        <circle r="18" fill="#f1d67a" stroke="#8a6d14" strokeWidth="3" />
-      </g>
-      <circle ref={ballRef} r="7" cx="0" cy={-TRACK_R} fill="#fff" stroke="#999" visibility="hidden" />
-    </svg>
-  );
+  return <div ref={hostRef} className="mx-auto aspect-square w-full max-w-[380px]" role="img" aria-label="ルーレットホイール" />;
 }
